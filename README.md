@@ -64,6 +64,10 @@ Das Modul unter `FHEM/` enthält gegenüber dem Hue-Patch zusätzlich eine Komme
 
 Die genannten Entwickler sind an diesem Repository nicht beteiligt. Fehler in den Erweiterungen bitte hier melden, nicht bei ihnen.
 
+## Kontakt
+
+RaspiLED, hier auf GitHub oder unter demselben Namen im [FHEM-Forum](https://forum.fhem.de/).
+
 ## Lizenz
 
 [GNU General Public License, Version 2](LICENSE), wie FHEM selbst. Ohne jede Gewährleistung.
