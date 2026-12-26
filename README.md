@@ -8,7 +8,7 @@ Dies ist kein offizielles FHEM-Repository. Die Änderungen sind auch als Patches
 | Datei | Zweck | Stand |
 |---|---|---|
 | `FHEM/98_AuroraEvents.pm` | Neues Zusatzmodul: meldet Änderungen am Nanoleaf (an/aus, Helligkeit, Farbe, Effekt) sofort statt erst bei der nächsten Abfrage | Version 0.1 |
-| `FHEM/30_HUEBridge.pm` | Hue-Bridge-Modul, künftig mit https statt http | noch die unveränderte Originalfassung (Rev. 26438), Patch in Arbeit |
+| `FHEM/30_HUEBridge.pm` | Geändertes Hue-Bridge-Modul: spricht die v1-API per https statt http an | Basis Rev. 26438, noch in Erprobung |
 | `patches/` | Dieselben Änderungen als Patch gegen das FHEM-SVN | |
 
 ## Nanoleaf: AuroraEvents
@@ -24,13 +24,36 @@ define nanoEvents AuroraEvents nano
 
 Alle Befehle, Readings und Attribute stehen in der Hilfe am Ende der Moduldatei.
 
+## Hue: https für 30_HUEBridge
+
+Neue Firmware der Hue Bridge soll laut Ankündigung des Herstellers kein http mehr unterstützen. Das geänderte Modul bringt dafür das Attribut `https` mit:
+
+- `1`: immer https
+- `0`: immer http
+- nicht gesetzt: https, wenn die Bridge die v2-API hat oder nicht auf http antwortet, sonst http (zum Beispiel v1-Bridge oder deCONZ)
+
+Für https wird das Perl-Modul `IO::Socket::SSL` gebraucht. Das Zertifikat der Bridge wird nicht geprüft, wie schon bisher bei den v2-Zugriffen.
+
+**Teststand:** Diese Fassung ist mit FHEM 6.4 und simulierten Bridges getestet (v1, v2, v2 nur mit https, deCONZ), noch nicht an echten Geräten. An einer echten Bridge lief bisher nur eine einfachere Fassung mit fest eingetragenem https.
+
+Installation: Original sichern, `30_HUEBridge.pm` in den Ordner `FHEM` kopieren und in FHEM ausführen:
+
+```
+reload 30_HUEBridge.pm
+```
+
+Ein FHEM-Update kann die Datei wieder überschreiben. Dagegen hilft das `global`-Attribut `exclude_from_update`.
+
 ## Patches anwenden
 
 Im Verzeichnis oberhalb von `fhem/` eines SVN-Checkouts:
 
 ```
 patch -p1 < 98_AuroraEvents.patch
+patch -p1 < 30_HUEBridge-https.patch
 ```
+
+Das Modul unter `FHEM/` enthält gegenüber dem Hue-Patch zusätzlich eine Kommentarzeile, die es als geändert kennzeichnet.
 
 ## Credits
 

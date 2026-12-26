@@ -1,5 +1,6 @@
 
 # $Id: 30_HUEBridge.pm 26438 2022-09-22 06:40:39Z justme1968 $
+# modified 2026-12-26 by RaspiLED: https support for the v1 api (attribute https), not part of the official FHEM distribution
 
 # "Hue Personal Wireless Lighting" is a trademark owned by Koninklijke Philips Electronics N.V.,
 # see www.meethue.com for more information.
@@ -50,7 +51,7 @@ HUEBridge_Initialize($)
   $hash->{GetFn}    = "HUEBridge_Get";
   $hash->{AttrFn}   = "HUEBridge_Attr";
   $hash->{UndefFn}  = "HUEBridge_Undefine";
-  $hash->{AttrList} = "key disable:1 disabledForIntervals createEventTimestampReading:1,0 eventstreamTimeout createGroupReadings:1,0 httpUtils:1,0 forceAutocreate:1,0 ignoreUnknown:1,0 noshutdown:1,0 pollDevices:1,2,0 queryAfterEvent:1,0 queryAfterSet:1,0 $readingFnAttributes";
+  $hash->{AttrList} = "key disable:1 disabledForIntervals createEventTimestampReading:1,0 eventstreamTimeout createGroupReadings:1,0 httpUtils:1,0 forceAutocreate:1,0 https:1,0 ignoreUnknown:1,0 noshutdown:1,0 pollDevices:1,2,0 queryAfterEvent:1,0 queryAfterSet:1,0 $readingFnAttributes";
 
   #$hash->{isDiscoverable} = { ssdp => {'hue-bridgeid' => '/.*/'}, upnp => {} };
 
@@ -257,6 +258,31 @@ HUEBridge_Write($@)
   return HUEBridge_Call($hash, $chash, 'sensors/' . $1, $obj) if( $id =~ m/^S(\d.*)/ );
 
   return HUEBridge_Call($hash, $chash, 'lights/' . $id, $obj);
+}
+
+# use https for the v1 api ?
+#   attribute https set -> do what the user wants
+#   otherwise           -> yes for hue bridges with v2 api (they are known to support tls)
+#                          or if the bridge did not answer to http, no for everything else (v1 bridge, deCONZ, ...)
+sub
+HUEBridge_useHttps($)
+{
+  my ($hash) = @_;
+
+  my $https = AttrVal($hash->{NAME}, 'https', undef);
+  return $https ? 1 : 0 if( defined($https) );
+
+  return 0 if( !$hash->{has_v2_api} && !$hash->{helper}{https} );
+
+  # without IO::Socket::SSL only http is possible
+  return eval { require IO::Socket::SSL; 1 } ? 1 : 0;
+}
+sub
+HUEBridge_baseUrl($)
+{
+  my ($hash) = @_;
+
+  return (HUEBridge_useHttps($hash) ? 'https://' : 'http://') . $hash->{host};
 }
 
 sub
@@ -580,7 +606,7 @@ HUEBridge_OpenDev($)
   HUEBridge_Detect($hash) if( defined($hash->{NUPNP}) );
 
   my ($err,$ret) = HttpUtils_BlockingGet({
-    url => "http://$hash->{host}/description.xml",
+    url => HUEBridge_baseUrl($hash) . "/description.xml",
     method => "GET",
     timeout => 3,
   });
@@ -598,6 +624,14 @@ HUEBridge_OpenDev($)
   }
 
   my $result = HUEBridge_Call($hash, undef, 'config', undef);
+  if( !defined($result) && !HUEBridge_useHttps($hash)
+      && !defined(AttrVal($name, 'https', undef)) && $hash->{host} !~ m/:\d+$/ ) {
+    # newer hue bridges / firmware versions may not support http anymore
+    Log3 $name, 3, "HUEBridge_OpenDev: no answer to http, trying https";
+    $hash->{helper}{https} = 1;
+    $result = HUEBridge_Call($hash, undef, 'config', undef);
+    delete $hash->{helper}{https} if( !defined($result) );
+  }
   if( !defined($result) ) {
     Log3 $name, 2, "HUEBridge_OpenDev: got empty config";
     return undef;
@@ -2268,11 +2302,11 @@ HUEBridge_Call($$$$;$)
   for( my $attempt=0; $attempt<2; $attempt++ ) {
     my $blocking;
     my $res = undef;
-    if( !defined($attr{$name}{httpUtils}) ) {
+    if( !defined($attr{$name}{httpUtils}) && !HUEBridge_useHttps($hash) ) {
       $blocking = 1;
       $res = HUEBridge_HTTP_Call($hash,$path,$json,$method);
     } else {
-      $blocking = $attr{$name}{httpUtils} < 1;
+      $blocking = AttrVal($name, 'httpUtils', 0) < 1;
       $res = HUEBridge_HTTP_Call2($hash,$chash,$path,$json,$method);
     }
 
@@ -2349,8 +2383,8 @@ HUEBridge_HTTP_Call2($$$$;$)
 
   #return { state => {reachable => 0 } } if($attr{$name} && $attr{$name}{disable});
 
-  my $url = "http://" . $hash->{host} . "/api";
-  my $blocking = $attr{$name}{httpUtils} < 1;
+  my $url = HUEBridge_baseUrl($hash) . "/api";
+  my $blocking = AttrVal($name, 'httpUtils', 0) < 1;
   $blocking = 1 if( !defined($chash) );
   if( defined($obj) ) {
     $method = 'PUT' if( !$method );
@@ -3286,7 +3320,12 @@ __END__
     <li>httpUtils<br>
       0 -> use HttpUtils_BlockingGet<br>
       1 -> use HttpUtils_NonblockingGet<br>
-      not set -> use old module specific implementation</li>
+      not set -> use old module specific implementation (http only, HttpUtils_BlockingGet is used for https)</li>
+    <a id="HUEBridge-attr-https"></a><li>https<br>
+      0 -> always use http<br>
+      1 -> always use https<br>
+      not set -> use https if the bridge supports the v2 api or does not answer to http, use http otherwise
+      (e.g. v1 bridge or deCONZ). this is the default.</li>
     <a id="HUEBridge-attr-pollDevices"></a><li>pollDevices<br>
       1 -> the bridge will poll all lights in one go instead of each light polling itself independently<br>
       2 -> the bridge will poll all devices in one go instead of each device polling itself independently<br>
