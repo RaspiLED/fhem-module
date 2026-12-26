@@ -8,7 +8,7 @@ Dies ist kein offizielles FHEM-Repository. Die Änderungen sind auch als Patches
 | Datei | Zweck | Stand |
 |---|---|---|
 | `FHEM/98_AuroraEvents.pm` | Neues Zusatzmodul: meldet Änderungen am Nanoleaf (an/aus, Helligkeit, Farbe, Effekt) sofort statt erst bei der nächsten Abfrage | Version 0.1 |
-| `FHEM/30_HUEBridge.pm` | Geändertes Hue-Bridge-Modul: spricht die v1-API per https statt http an | Basis Rev. 26438, noch in Erprobung |
+| `FHEM/30_HUEBridge.pm` | Geändertes Hue-Bridge-Modul: spricht die v1-API per https statt http an | Basis Rev. 26438, an echter Bridge getestet |
 | `patches/` | Dieselben Änderungen als Patch gegen das FHEM-SVN | |
 
 ## Nanoleaf: AuroraEvents
@@ -34,7 +34,7 @@ Neue Firmware der Hue Bridge soll laut Ankündigung des Herstellers kein http me
 
 Für https wird das Perl-Modul `IO::Socket::SSL` gebraucht. Das Zertifikat der Bridge wird nicht geprüft, wie schon bisher bei den v2-Zugriffen.
 
-**Teststand:** Diese Fassung ist mit FHEM 6.4 und simulierten Bridges getestet (v1, v2, v2 nur mit https, deCONZ), noch nicht an echten Geräten. An einer echten Bridge lief bisher nur eine einfachere Fassung mit fest eingetragenem https.
+**Teststand:** An einer echten Hue Bridge (v2) getestet: Schalten, Dimmen und Weißton, https automatisch gewählt sowie http und https per Attribut erzwungen. Dazu Tests mit FHEM 6.4 und simulierten Bridges (v1, v2, v2 nur mit https, deCONZ). Nicht getestet: Pairing, eine echte v1-Bridge, echtes deCONZ und die Hue Bridge Pro.
 
 Installation: Original sichern, `30_HUEBridge.pm` in den Ordner `FHEM` kopieren und in FHEM ausführen:
 
