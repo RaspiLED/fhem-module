@@ -5,14 +5,18 @@
 # (MIT License, Copyright (c) 2022 jeatheak, (c) 2026 blues-sechseck)
 #
 # define <name> WFRAC <IP> [<Intervall in Sekunden, mind. 30>]
-# set <name> on|off|mode|desired-temp|fan|swingUD|statusRequest
+# set <name> on|off|mode|desired-temp|fan|swingUD|swingLR|auto3D|statusRequest
+# set <name> on-for-timer|off-for-timer|on-till|off-till
+# set <name> register|unregister  -> Konto fuer aeltere Firmware
 # attr <name> readonly 1  -> alle Schaltbefehle gesperrt
 # attr <name> disable 1   -> keine Abfragen, keine Befehle
+# attr <name> protocol, account, operatorId, deviceId -> siehe Hilfe unten
 ##############################################
 package main;
 use strict;
 use warnings;
 use HttpUtils;
+use SetExtensions;
 use JSON;
 use MIME::Base64;
 use Time::HiRes qw(gettimeofday);
@@ -65,7 +69,8 @@ sub WFRAC_Initialize {
   $hash->{SetFn}    = "WFRAC_Set";
   $hash->{AttrFn}   = "WFRAC_Attr";
   $hash->{NotifyFn} = "WFRAC_Notify";
-  $hash->{AttrList} = "disable:0,1 readonly:0,1 $readingFnAttributes";
+  $hash->{AttrList} = "disable:0,1 readonly:0,1 protocol:auto,https,http "
+                    . "account:auto,V1,V2 operatorId deviceId $readingFnAttributes";
 }
 
 sub WFRAC_Define {
@@ -98,6 +103,15 @@ sub WFRAC_Notify { return undef; }
 sub WFRAC_Attr {
   my ($cmd, $name, $attr, $val) = @_;
   my $hash = $defs{$name};
+  # Das Geraet hat fuer beide Kennungen nur 36 Zeichen Platz
+  return "$attr: 1 bis 36 Zeichen aus A-Z a-z 0-9 . _ -"
+    if($cmd eq "set" && $attr =~ m/^(operatorId|deviceId)$/ && $val !~ m/^[\w.\-]{1,36}$/a);
+  if($attr eq "protocol") {
+    return "protocol: auto, https, http" if($cmd eq "set" && $val !~ m/^(auto|https|http)$/);
+    delete $hash->{PROTOCOL};
+    WFRAC_Key($hash, "protocol", "");
+  }
+  return "account: auto, V1, V2" if($attr eq "account" && $cmd eq "set" && $val !~ m/^(auto|V1|V2)$/);
   if($attr eq "disable") {
     RemoveInternalTimer($hash, "WFRAC_Poll");
     if($cmd eq "set" && $val) {
@@ -108,6 +122,44 @@ sub WFRAC_Attr {
     }
   }
   return undef;
+}
+
+# Werte, die einen Neustart ueberleben muessen (nicht in fhem.cfg)
+sub WFRAC_Key {
+  my ($hash, $key, $val) = @_;
+  return "" if(!$hash->{FUUID});
+  my $id = "WFRAC_$hash->{FUUID}_$key";
+  if(defined($val)) { setKeyValue($id, $val eq "" ? undef : $val); return $val; }
+  my ($err, $v) = getKeyValue($id);
+  return $err ? "" : $v // "";
+}
+
+# Aeltere Firmware (Reihe WF-RAC, z.B. 010/131) spricht http, neuere https.
+# Rueckgabe: Protokoll und ob es feststeht
+sub WFRAC_Protocol {
+  my ($hash) = @_;
+  my $p = AttrVal($hash->{NAME}, "protocol", "auto");
+  return ($p, 1) if($p ne "auto");
+  if(!$hash->{PROTOCOL}) {
+    my $k = WFRAC_Key($hash, "protocol");
+    $hash->{PROTOCOL} = $k if($k =~ m/^https?$/);
+  }
+  return ($hash->{PROTOCOL}, 1) if($hash->{PROTOCOL});
+  return ($hash->{helper}{tryProto} // "https", 0);
+}
+
+# Kontoverfahren nach derselben Regel wie die Hersteller-App:
+# V2 (Konto = MAC) je nach Firmware, sonst V1 (eigene angemeldete operatorId)
+sub WFRAC_Account {
+  my ($model, $wifi, $mcu) = @_;
+  $_ = defined($_) && m/^\s*(\d+)\s*$/ ? $1 : -1 for($wifi, $mcu);
+  return $wifi >= 40 ? "V2" : "V1" if($model == 3);
+  return ($mcu >= 140 && $mcu <= 199) || ($mcu >= 220 && $mcu <= 299) ? "V2" : "V1";
+}
+
+sub WFRAC_Operator {
+  my ($hash) = @_;
+  return AttrVal($hash->{NAME}, "operatorId", "") || WFRAC_Key($hash, "operatorId");
 }
 
 sub WFRAC_Poll {
@@ -123,14 +175,23 @@ sub WFRAC_Set {
   my ($hash, $name, $cmd, @a) = @_;
   my $list = "statusRequest:noArg";
   $list = "on:noArg off:noArg mode:auto,cool,heat,dry,fan "
-        . "desired-temp:slider,18,0.5,30,1 fan:auto,1,2,3,4 swingUD:on,1,2,3,4 $list"
+        . "desired-temp:slider,18,0.5,30,1 fan:auto,1,2,3,4 swingUD:on,1,2,3,4 "
+        . "swingLR:on,1,2,3,4,5,6,7 auto3D:on,off on-for-timer off-for-timer on-till off-till "
+        . "register:noArg unregister:noArg $list"
     if(!AttrVal($name, "readonly", 0));
   return "Unknown argument, choose one of $list" if(!defined($cmd) || $cmd eq "?");
   return undef if(IsDisabled($name));
 
   if($cmd eq "statusRequest") { WFRAC_Poll($hash); return undef; }
-  return "Unknown argument $cmd, choose one of $list" if($cmd !~ m/^(on|off|mode|desired-temp|fan|swingUD)$/);
+  return "Unknown argument $cmd, choose one of $list" if($cmd !~ m/^(on|off|mode|desired-temp|fan|swingUD|swingLR|auto3D|(on|off)-(for-timer|till)|(un)?register)$/);
   return "$name steht auf readonly" if(AttrVal($name, "readonly", 0));
+
+  return SetExtensions($hash, "on:noArg off:noArg", $name, $cmd, @a) if($cmd =~ m/-(for-timer|till)$/);
+  if($cmd =~ m/register$/) {
+    WFRAC_Enqueue($hash, { cmd => "getAirconStat", account => $cmd });
+    return undef;
+  }
+  SetExtensionsCancel($hash) if($cmd =~ m/^(on|off)$/);
 
   my %w;
   if($cmd eq "on")     { $w{power} = 1; }
@@ -146,9 +207,17 @@ sub WFRAC_Set {
     } elsif($cmd eq "fan") {
       return "fan: auto, 1, 2, 3, 4" if(!defined($WFRAC_fanR{$v}));
       $w{fan} = $v;
-    } else {
+    } elsif($cmd eq "swingUD") {
       return "swingUD: on, 1, 2, 3, 4" if($v !~ m/^(on|[1-4])$/);
       $w{ud} = $v;
+      $w{entrust} = 0;   # eine feste Vorgabe beendet 3D-Auto
+    } elsif($cmd eq "swingLR") {
+      return "swingLR: on, 1 bis 7" if($v !~ m/^(on|[1-7])$/);
+      $w{lr} = $v eq "on" ? 0 : $v;
+      $w{entrust} = 0;
+    } else {
+      return "auto3D: on, off" if($v !~ m/^(on|off)$/);
+      $w{entrust} = $v eq "on" ? 1 : 0;
     }
   }
   # Mehrere Befehle kurz hintereinander werden zu einem zusammengefasst
@@ -185,24 +254,38 @@ sub WFRAC_Next {
   }
   my $job = shift @{$hash->{helper}{queue}};
   my $mac = $hash->{MAC} // "";
+  my ($proto, $known) = WFRAC_Protocol($hash);
+  $job->{proto} = $proto;
   my %body = (
     apiVer     => "1.0",
     command    => $job->{cmd},
-    deviceId   => "fhem",
+    deviceId   => AttrVal($hash->{NAME}, "deviceId", "fhem"),
     operatorId => "fhem",
     timestamp  => int(time()),
-    contents   => { airconId => ($mac || "x") },
+    contents   => { airconId => ($mac || $hash->{helper}{airconId} || "x") },
   );
-  if($job->{cmd} eq "setAirconStat") {
-    # Schreibformat ab Firmware 033/222: Konto = MAC des Geraets
-    $body{apiVer}     = "2.0";
-    $body{operatorId} = $mac;
-    $body{opemode}    = 0;
-    $body{contents}{airconStat} = $job->{blob};
+  if($job->{cmd} ne "getAirconStat") {
+    if($hash->{ACCOUNT} eq "V2") {
+      # Schreibformat ab Firmware 033/222: Konto = MAC des Geraets
+      $body{apiVer}     = "2.0";
+      $body{operatorId} = $mac;
+      $body{opemode}    = 0 if($job->{cmd} eq "setAirconStat");
+    } else {
+      $body{operatorId} = WFRAC_Operator($hash);
+    }
+    if($job->{cmd} eq "setAirconStat") {
+      $body{contents}{airconStat} = $job->{blob};
+    } else {
+      $body{contents}{accountId} = $body{operatorId};
+    }
+    if($job->{cmd} eq "updateAccountInfo") {
+      $body{contents}{remote}   = 0;
+      $body{contents}{timezone} = ($ENV{TZ} // "") =~ m{^(\w+/[\w/+\-]+)$} ? $1 : "Europe/Berlin";
+    }
   }
   $hash->{helper}{busy} = 1;
   my $param = {
-    url      => "https://$hash->{HOST}:51443/beaver/command/$job->{cmd}",
+    url      => "$proto://$hash->{HOST}:51443/beaver/command/$job->{cmd}",
     timeout  => 20,
     method   => "POST",
     header   => "Content-Type: application/json",
@@ -232,9 +315,34 @@ sub WFRAC_Answer {
   my $code = ref($r) eq "HASH" && defined($r->{result}) ? $r->{result} : "?";
   my $st = $c ? WFRAC_Decode($c->{airconStat}) : undef;
 
+  if($job->{cmd} =~ m/AccountInfo$/) {
+    WFRAC_AccountDone($hash, $job, $code, $err);
+    WFRAC_Next($hash);
+    return;
+  }
+
+  if($job->{cmd} eq "getAirconStat") {
+    my (undef, $known) = WFRAC_Protocol($hash);
+    if($st && !$known) {
+      $hash->{PROTOCOL} = WFRAC_Key($hash, "protocol", $job->{proto});
+    } elsif(!$st && !$known && $code eq "?") {
+      # Protokoll noch unbekannt: gleich das andere versuchen
+      $hash->{helper}{tryProto} = $job->{proto} eq "https" ? "http" : "https";
+      if(!$job->{second}) {
+        $job->{second} = 1;
+        unshift @{$hash->{helper}{queue}}, $job;
+        WFRAC_Next($hash);
+        return;
+      }
+      delete $job->{second};
+    }
+  }
+
   if($job->{cmd} eq "setAirconStat" && (!$st || $code ne "0")) {
     Log3 $name, 3, "WFRAC $name: Befehl nicht angenommen (result $code) ".($err // "");
-    readingsSingleUpdate($hash, "lastError", "Befehl abgelehnt, result $code", 1)
+    my $hint = $code eq "2" && $hash->{ACCOUNT} eq "V1"
+      ? " (operatorId nicht angemeldet? set $name register)" : "";
+    readingsSingleUpdate($hash, "lastError", "Befehl abgelehnt, result $code$hint", 1)
       if(!WFRAC_Retry($hash, $job));
     WFRAC_Next($hash);
     return;
@@ -245,6 +353,14 @@ sub WFRAC_Answer {
     Log3 $name, 4, "WFRAC $name: keine Antwort ($n) ".($err || "result $code");
     readingsSingleUpdate($hash, "lastError", "Befehl nicht gesendet, keine Antwort", 1)
       if($job->{want} && !WFRAC_Retry($hash, $job));
+    readingsSingleUpdate($hash, "lastError", "$job->{account} nicht gesendet, keine Antwort", 1)
+      if($job->{account});
+    # Lange gar keine Antwort: Protokoll neu suchen (Firmware-Update, Tausch)
+    if($n == 5 && AttrVal($name, "protocol", "auto") eq "auto") {
+      delete $hash->{PROTOCOL};
+      WFRAC_Key($hash, "protocol", "");
+      $hash->{helper}{tryProto} = $job->{proto};
+    }
     # Das Modul startet stuendlich kurz neu, erst drei Ausfaelle zaehlen
     if($n == 3) {
       readingsBeginUpdate($hash);
@@ -257,12 +373,17 @@ sub WFRAC_Answer {
   }
 
   $hash->{helper}{fails} = 0;
+  WFRAC_Feedback($hash, $st, $job->{cmd} eq "setAirconStat" ? $job->{want} : undef);
   WFRAC_Update($hash, $c, $st);
+  WFRAC_AccountStart($hash, $job->{account}) if($job->{account});
 
   if($job->{want}) {
     if($job->{cmd} eq "getAirconStat") {
-      if(!$hash->{MAC}) {
+      if($hash->{ACCOUNT} eq "V2" && !$hash->{MAC}) {
         readingsSingleUpdate($hash, "lastError", "MAC unbekannt, Befehl nicht gesendet", 1);
+      } elsif($hash->{ACCOUNT} eq "V1" && !WFRAC_Operator($hash)) {
+        readingsSingleUpdate($hash, "lastError",
+          "Befehl nicht gesendet, operatorId fehlt: attr $name operatorId oder set $name register", 1);
       } elsif(!IsDisabled($name) && !AttrVal($name, "readonly", 0)) {
         my $blob = WFRAC_Encode($st, $job->{want});
         unshift @{$hash->{helper}{queue}},
@@ -276,6 +397,75 @@ sub WFRAC_Answer {
     }
   }
   WFRAC_Next($hash);
+}
+
+# Manche Geraete melden Byte 12 immer als 1, also weder Lamelle links/rechts
+# noch 3D-Auto. Dort gilt der zuletzt gesendete Wert, sonst wuerde jeder
+# weitere Befehl die Einstellung wieder loeschen.
+sub WFRAC_Feedback {
+  my ($hash, $st, $sent) = @_;
+  my $name = $hash->{NAME};
+  if($st->{raw}[12] != 1) {
+    WFRAC_Key($hash, "feedbackLR", 1) if(!$hash->{helper}{feedbackLR});
+    $hash->{helper}{feedbackLR} = 1;
+    return;
+  }
+  $hash->{helper}{feedbackLR} //= WFRAC_Key($hash, "feedbackLR") ? 1 : 0;
+  return if($hash->{helper}{feedbackLR});
+  my $lr = ReadingsVal($name, "swingLR", "unknown");
+  my $e3 = ReadingsVal($name, "auto3D", "unknown");
+  $lr = $sent->{lr} ? $sent->{lr} : "on"      if($sent && defined($sent->{lr}));
+  $e3 = $sent->{entrust} ? "on" : "off"       if($sent && defined($sent->{entrust}));
+  $st->{lr}      = $lr =~ m/^[1-7]$/ ? $lr : 0;
+  $st->{entrust} = $e3 eq "on" ? 1 : 0;
+  $st->{lrText}  = $lr;
+  $st->{e3Text}  = $e3;
+}
+
+# Anmelden belegt bei V1 einen von nur vier Kontoplaetzen, die das Geraet nie
+# selbst freigibt. Deshalb nur auf Befehl und immer mit derselben Kennung.
+sub WFRAC_AccountStart {
+  my ($hash, $what) = @_;
+  my $name = $hash->{NAME};
+  return if(IsDisabled($name) || AttrVal($name, "readonly", 0));
+  my $v2 = $hash->{ACCOUNT} eq "V2";
+  my $e;
+  if($v2 && $what eq "unregister") {
+    $e = "unregister nicht moeglich, App und FHEM teilen sich hier ein Konto";
+  } elsif($what eq "unregister" && AttrVal($name, "operatorId", "") ne "") {
+    $e = "unregister nicht moeglich, operatorId aus dem Attribut kann der App gehoeren";
+  } elsif($v2 && !$hash->{MAC}) {
+    $e = "MAC unbekannt, $what nicht gesendet";
+  } elsif(!$v2 && !WFRAC_Operator($hash)) {
+    if($what eq "unregister") { $e = "unregister: keine operatorId bekannt"; }
+    else {
+      # genUUID aus fhem.pl liefert 40 Zeichen, das Geraet nimmt nur 36
+      my $h = unpack("H*", pack("C*", map { int(rand(256)) } 1..16));
+      $h =~ s/^(.{8})(.{4}).(.{3})(.)(.{3})(.{12})$/"$1-$2-4$3-".substr("89ab", hex($4) & 3, 1)."$5-$6"/e;
+      WFRAC_Key($hash, "operatorId", $h);
+    }
+  }
+  if($e) { readingsSingleUpdate($hash, "lastError", $e, 1); return; }
+  unshift @{$hash->{helper}{queue}},
+    { cmd => $what eq "register" ? "updateAccountInfo" : "deleteAccountInfo", account => $what };
+}
+
+sub WFRAC_AccountDone {
+  my ($hash, $job, $code, $err) = @_;
+  my $name = $hash->{NAME};
+  my $what = $job->{account};
+  if($code eq "0") {
+    WFRAC_Key($hash, "operatorId", "") if($what eq "unregister");
+    readingsBeginUpdate($hash);
+    readingsBulkUpdate($hash, "account", $what eq "register" ? "registered" : "unregistered");
+    readingsBulkUpdate($hash, "lastError", "none");
+    readingsEndUpdate($hash, 1);
+    return;
+  }
+  my %text = (2 => "alle vier Kontoplaetze belegt", 20 => "falsches Kontoverfahren, siehe attr account");
+  my $t = $text{$code} ? "result $code, $text{$code}" : $code eq "?" ? "keine Antwort" : "result $code";
+  Log3 $name, 3, "WFRAC $name: $what fehlgeschlagen ($t) ".($err // "");
+  readingsSingleUpdate($hash, "lastError", "$what fehlgeschlagen: $t", 1);
 }
 
 # Befehl bis zu dreimal versuchen. Ein neuerer Wunsch hat Vorrang und
@@ -303,6 +493,20 @@ sub WFRAC_Update {
       if(defined($m) && $m =~ m/^[0-9a-f]{12}$/) { $hash->{MAC} = $m; last; }
     }
   }
+  # aeltere Firmware meldet dort keine MAC, die airconId ist aber dieselbe
+  my $id = $c->{airconId};
+  if(defined($id) && !ref($id) && $id ne "") {
+    $hash->{helper}{airconId} = $id;
+    $hash->{MAC} = $id if(!$hash->{MAC} && $id =~ m/^[0-9a-f]{12}$/i);
+  }
+  my $wifi = ref($c->{wireless}) eq "HASH" ? $c->{wireless}{firmVer} : undef;
+  my $mcu  = ref($c->{mcu})      eq "HASH" ? $c->{mcu}{firmVer}      : undef;
+  my $acc  = AttrVal($hash->{NAME}, "account", "auto");
+  if($acc ne "auto") { $hash->{ACCOUNT} = $acc; }
+  elsif(defined($wifi) || defined($mcu) || !$hash->{ACCOUNT}) {
+    $hash->{ACCOUNT} = WFRAC_Account($st->{model}, $wifi, $mcu);
+  }
+  $hash->{RAW} = unpack("H*", pack("C*", @{$st->{raw}}));
   my %r = (
     power => $st->{power} ? "on" : "off",
     mode  => $st->{mode},
@@ -313,7 +517,11 @@ sub WFRAC_Update {
     defrost => $st->{defrost} ? "on" : "off",
     error => $st->{error},
     presence => "present",
-    firmware => join("/", $c->{wireless}{firmVer} // "?", ref($c->{mcu}) ? $c->{mcu}{firmVer} // "?" : "?"),
+    firmware => join("/", $wifi // "?", $mcu // "?"),
+    swingLR => $st->{lrText} // ($st->{lr} || "on"),
+    auto3D  => $st->{e3Text} // ($st->{entrust} ? "on" : "off"),
+    selfClean   => $st->{clean} ? "on" : "off",
+    timerActive => $st->{timer} ? "on" : "off",
   );
   $r{temperature}   = sprintf("%.1f", $st->{intemp})  if(defined $st->{intemp});
   $r{outdoorTemp}   = sprintf("%.1f", $st->{outtemp}) if(defined $st->{outtemp});
@@ -355,6 +563,7 @@ sub WFRAC_Decode {
     model => $s[0] & 127,
     vacant => $s[10] & 1,
     clean  => $s[15] & 1,
+    timer  => ($s[14] & 2) ? 1 : 0,   # nach Bison (FHEM-Forum), sonst nirgends belegt
   );
   my $e = $s[6] & 127;
   $st{error} = ($s[6] & 128) ? sprintf("M%02d", $e) : $e ? "E$e" : "00";
@@ -423,15 +632,52 @@ sub WFRAC_Encode {
 
 <a id="WFRAC"></a><h3>WFRAC</h3>
 <ul>Local control of Mitsubishi Heavy air conditioners with WF-RAC module.<br>
-<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;interval&gt;]</code></ul>
+<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;interval&gt;]</code><br><br>
+<a id="WFRAC-set"></a><b>Set</b>
+<ul>
+<li>on, off, mode, desired-temp, fan, statusRequest</li>
+<li>swingUD on|1..4: vertical vane, swinging or fixed from top (1) to bottom (4)</li>
+<li>swingLR on|1..7: horizontal vane, swinging or fixed: 1 left/left, 2 left/center, 3 center/center,
+4 center/right, 5 right/right, 6 left/right, 7 right/left</li>
+<li>auto3D on|off: 3D auto. Setting swingUD or swingLR leaves 3D auto.</li>
+<li>on-for-timer, off-for-timer, on-till, off-till: timers run in FHEM, not in the unit</li>
+<li>register: registers an operator id with the unit, needed once for older firmware (e.g. 010/131).
+The unit has only four slots. unregister frees the slot again.</li>
+</ul><br>
+<a id="WFRAC-attr"></a><b>Attributes</b>
+<ul>
+<li>readonly 1: no commands are sent</li>
+<li>disable 1: no polling, no commands</li>
+<li>protocol auto|https|http: default auto</li>
+<li>account auto|V1|V2: account management, default auto (chosen from the firmware)</li>
+<li>operatorId, deviceId: use ids that are already registered with the unit, at most 36 characters</li>
+</ul></ul>
 
 =end html
 =begin html_DE
 
 <a id="WFRAC"></a><h3>WFRAC</h3>
-<ul>Lokale Steuerung von Mitsubishi-Heavy-Klimager&auml;ten mit WF-RAC-Modul (Firmware 033/222).<br>
-<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;Intervall&gt;]</code><br>
-Attribut <code>readonly</code> sperrt alle Schaltbefehle.</ul>
+<ul>Lokale Steuerung von Mitsubishi-Heavy-Klimager&auml;ten mit WF-RAC-Modul.<br>
+<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;Intervall&gt;]</code><br><br>
+<a id="WFRAC-set"></a><b>Set</b>
+<ul>
+<li>on, off, mode, desired-temp, fan, statusRequest</li>
+<li>swingUD on|1..4: Lamelle oben/unten, schwenkend oder fest von oben (1) bis unten (4)</li>
+<li>swingLR on|1..7: Lamellen links/rechts, schwenkend oder fest: 1 links/links, 2 links/Mitte,
+3 Mitte/Mitte, 4 Mitte/rechts, 5 rechts/rechts, 6 links/rechts, 7 rechts/links</li>
+<li>auto3D on|off: 3D-Auto. swingUD und swingLR beenden 3D-Auto.</li>
+<li>on-for-timer, off-for-timer, on-till, off-till: Timer laufen in FHEM, nicht im Ger&auml;t</li>
+<li>register: meldet eine operatorId am Ger&auml;t an, bei &auml;lterer Firmware (z.B. 010/131) einmal n&ouml;tig.
+Das Ger&auml;t hat nur vier Pl&auml;tze. unregister gibt den Platz wieder frei.</li>
+</ul><br>
+<a id="WFRAC-attr"></a><b>Attribute</b>
+<ul>
+<li>readonly 1: alle Schaltbefehle gesperrt</li>
+<li>disable 1: keine Abfragen, keine Befehle</li>
+<li>protocol auto|https|http: Vorgabe auto</li>
+<li>account auto|V1|V2: Kontoverfahren, Vorgabe auto (nach Firmware)</li>
+<li>operatorId, deviceId: vorhandene, am Ger&auml;t angemeldete Kennungen nutzen, h&ouml;chstens 36 Zeichen</li>
+</ul></ul>
 
 =end html_DE
 =cut
