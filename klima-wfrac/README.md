@@ -2,7 +2,7 @@
 
 FHEM-Modul `72_WFRAC.pm` für Klimageräte von Mitsubishi Heavy Industries mit dem WLAN-Modul WF-RAC (App „Smart M-Air“). Es spricht direkt im Heimnetz mit dem Gerät (Port 51443, https oder bei älterer Firmware http), ohne Cloud.
 
-**Teststand:** In Betrieb an zwei Klimageräten mit WF-RAC-Firmware 033/222. Dort sind auch Lamellen links/rechts, 3D-Auto und Timer getestet (31.12.2026). Ältere Firmware (010/131) und 010/142 sind bisher nur mit simulierten Geräten getestet.
+**Teststand:** In Betrieb an zwei Klimageräten mit WF-RAC-Firmware 033/222. Dort sind auch Lamellen links/rechts, 3D-Auto und Timer getestet (31.12.2026). Mit der älteren Firmware 010/131 funktioniert das Modul laut Rückmeldung im FHEM-Forum ebenfalls. 010/142 ist bisher nur mit simulierten Geräten getestet.
 
 ## Einrichten
 
