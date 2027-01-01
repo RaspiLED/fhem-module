@@ -1,8 +1,39 @@
 ##############################################
+# $Id$
+#
 # 72_WFRAC.pm - Mitsubishi Heavy WLAN-Modul WF-RAC (App Smart M-Air)
-# Lokale Steuerung per HTTPS, Port 51443, ohne Cloud.
-# Protokoll und Temperaturtabellen: pywfrac / Mitsubishi-WF-RAC-Integration
-# (MIT License, Copyright (c) 2022 jeatheak, (c) 2026 blues-sechseck)
+# Lokale Steuerung per HTTP(S), Port 51443, ohne Cloud.
+#
+# Copyright (c) 2026 RaspiLED (FHEM-Forum und GitHub)
+# This module is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License, version 2, as published
+# by the Free Software Foundation. It is distributed WITHOUT ANY WARRANTY.
+#
+# Protokoll und Temperaturtabellen stammen aus pywfrac und der
+# Mitsubishi-WF-RAC-Integration fuer Home Assistant. Dafuer gilt:
+#
+# MIT License
+#
+# Copyright (c) 2022 jeatheak
+# Copyright (c) 2026 blues-sechseck
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 #
 # define <name> WFRAC <IP> [<Intervall in Sekunden, mind. 30>]
 # set <name> on|off|mode|desired-temp|fan|swingUD|swingLR|auto3D|statusRequest
@@ -17,7 +48,7 @@ use strict;
 use warnings;
 use HttpUtils;
 use SetExtensions;
-use JSON;
+use JSON::PP ();   # gehoert zu Perl, kein Zusatzpaket noetig
 use MIME::Base64;
 use Time::HiRes qw(gettimeofday);
 
@@ -289,7 +320,7 @@ sub WFRAC_Next {
     timeout  => 20,
     method   => "POST",
     header   => "Content-Type: application/json",
-    data     => encode_json(\%body),
+    data     => JSON::PP::encode_json(\%body),
     sslargs  => { SSL_verify_mode => 0 },
     loglevel => 5,
     hash     => $hash,
@@ -310,7 +341,7 @@ sub WFRAC_Answer {
   $hash->{helper}{last} = gettimeofday();
   delete $hash->{helper}{http};
 
-  my $r = $err ? undef : eval { decode_json($data // "") };
+  my $r = $err ? undef : eval { JSON::PP::decode_json($data // "") };
   my $c = ref($r) eq "HASH" && ref($r->{contents}) eq "HASH" ? $r->{contents} : undef;
   my $code = ref($r) eq "HASH" && defined($r->{result}) ? $r->{result} : "?";
   my $st = $c ? WFRAC_Decode($c->{airconStat}) : undef;
@@ -630,54 +661,221 @@ sub WFRAC_Encode {
 =item summary_DE Mitsubishi-Heavy-Klimageraete mit WF-RAC-Modul (lokal)
 =begin html
 
-<a id="WFRAC"></a><h3>WFRAC</h3>
-<ul>Local control of Mitsubishi Heavy air conditioners with WF-RAC module.<br>
-<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;interval&gt;]</code><br><br>
-<a id="WFRAC-set"></a><b>Set</b>
+<a id="WFRAC"></a>
+<h3>WFRAC</h3>
 <ul>
-<li>on, off, mode, desired-temp, fan, statusRequest</li>
-<li>swingUD on|1..4: vertical vane, swinging or fixed from top (1) to bottom (4)</li>
-<li>swingLR on|1..7: horizontal vane, swinging or fixed: 1 left/left, 2 left/center, 3 center/center,
-4 center/right, 5 right/right, 6 left/right, 7 right/left</li>
-<li>auto3D on|off: 3D auto. Setting swingUD or swingLR leaves 3D auto.</li>
-<li>on-for-timer, off-for-timer, on-till, off-till: timers run in FHEM, not in the unit</li>
-<li>register: registers an operator id with the unit, needed once for older firmware (e.g. 010/131).
-The unit has only four slots. unregister frees the slot again.</li>
-</ul><br>
-<a id="WFRAC-attr"></a><b>Attributes</b>
-<ul>
-<li>readonly 1: no commands are sent</li>
-<li>disable 1: no polling, no commands</li>
-<li>protocol auto|https|http: default auto</li>
-<li>account auto|V1|V2: account management, default auto (chosen from the firmware)</li>
-<li>operatorId, deviceId: use ids that are already registered with the unit, at most 36 characters</li>
-</ul></ul>
+  Controls air conditioners by Mitsubishi Heavy Industries with the WLAN module
+  WF-RAC (app Smart M-Air). The module talks to the unit directly in the local
+  network (port 51443), no cloud is involved.<br>
+  Firmware that uses https requires the Perl module IO::Socket::SSL. The
+  certificate of the unit is not verified.<br><br>
+
+  <a id="WFRAC-define"></a>
+  <b>Define</b>
+  <ul>
+    <code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;interval&gt;]</code><br><br>
+    &lt;interval&gt; is the polling interval in seconds, at least 30, default 120.<br>
+    Example: <code>define ac WFRAC 192.168.1.50 60</code><br><br>
+    Protocol and account type are detected from the unit. Reading works right
+    away. Older firmware (e.g. 010/131) only accepts commands from a registered
+    operator id: call <code>set &lt;name&gt; register</code> once, or enter an
+    id that is already registered with the attribute operatorId.<br>
+    Call <code>set &lt;name&gt; unregister</code> before deleting such a device,
+    because the unit never frees one of its four slots by itself.
+  </ul><br>
+
+  <a id="WFRAC-set"></a>
+  <b>Set</b>
+  <ul>
+    <a id="WFRAC-set-on"></a>
+    <li>on<br>switches the unit on</li>
+    <a id="WFRAC-set-off"></a>
+    <li>off<br>switches the unit off</li>
+    <a id="WFRAC-set-mode"></a>
+    <li>mode auto|cool|heat|dry|fan<br>operating mode. Does not switch the unit on.</li>
+    <a id="WFRAC-set-desired-temp"></a>
+    <li>desired-temp &lt;value&gt;<br>target temperature, 18 to 30 in steps of 0.5</li>
+    <a id="WFRAC-set-fan"></a>
+    <li>fan auto|1|2|3|4<br>fan speed</li>
+    <a id="WFRAC-set-swingUD"></a>
+    <li>swingUD on|1|2|3|4<br>vertical vane: swinging, or fixed from top (1) to
+      bottom (4). Ends 3D auto.</li>
+    <a id="WFRAC-set-swingLR"></a>
+    <li>swingLR on|1|2|3|4|5|6|7<br>horizontal vanes: swinging, or fixed:
+      1 left/left, 2 left/center, 3 center/center, 4 center/right,
+      5 right/right, 6 left/right, 7 right/left. Ends 3D auto.</li>
+    <a id="WFRAC-set-auto3D"></a>
+    <li>auto3D on|off<br>3D auto</li>
+    <a id="WFRAC-set-on-for-timer"></a>
+    <li>on-for-timer &lt;seconds&gt;<br>switches on for the given time. All timers
+      run in FHEM, not in the unit.</li>
+    <a id="WFRAC-set-off-for-timer"></a>
+    <li>off-for-timer &lt;seconds&gt;<br>switches off for the given time</li>
+    <a id="WFRAC-set-on-till"></a>
+    <li>on-till &lt;HH:MM&gt;<br>switches on until the given time</li>
+    <a id="WFRAC-set-off-till"></a>
+    <li>off-till &lt;HH:MM&gt;<br>switches off until the given time</li>
+    <a id="WFRAC-set-register"></a>
+    <li>register<br>registers an operator id with the unit. Needed once for older
+      firmware (e.g. 010/131). The unit has only four slots.</li>
+    <a id="WFRAC-set-unregister"></a>
+    <li>unregister<br>frees the slot again. Only possible for an id that was
+      created with register.</li>
+    <a id="WFRAC-set-statusRequest"></a>
+    <li>statusRequest<br>polls the unit immediately</li>
+  </ul><br>
+
+  <a id="WFRAC-attr"></a>
+  <b>Attributes</b>
+  <ul>
+    <a id="WFRAC-attr-readonly"></a>
+    <li>readonly 0|1<br>1: the unit is polled, but no commands are sent</li>
+    <a id="WFRAC-attr-disable"></a>
+    <li>disable 0|1<br>1: no polling, no commands</li>
+    <a id="WFRAC-attr-protocol"></a>
+    <li>protocol auto|https|http<br>default auto: the module tries both</li>
+    <a id="WFRAC-attr-account"></a>
+    <li>account auto|V1|V2<br>account type, default auto (chosen from the
+      firmware). V1: registered operator id, V2: MAC address of the unit.</li>
+    <a id="WFRAC-attr-operatorId"></a>
+    <li>operatorId &lt;id&gt;<br>use an operator id that is already registered
+      with the unit, at most 36 characters</li>
+    <a id="WFRAC-attr-deviceId"></a>
+    <li>deviceId &lt;id&gt;<br>device id belonging to the operator id, at most 36
+      characters, default fhem</li>
+  </ul><br>
+
+  <a id="WFRAC-readings"></a>
+  <b>Readings</b>
+  <ul>
+    <li>state<br>off, the operating mode, absent or disabled</li>
+    <li>power, mode, desired-temp, fan, swingUD, swingLR, auto3D<br>current
+      settings. Some units do not report swingLR and auto3D. Then the value last
+      sent by FHEM is shown, or unknown.</li>
+    <li>temperature, outdoorTemp<br>indoor and outdoor temperature in &deg;C</li>
+    <li>energyRun<br>energy value reported by the unit</li>
+    <li>hvacAction<br>what the unit is doing: off, idle, heating, cooling</li>
+    <li>compressor, defrost<br>on or off</li>
+    <li>error<br>error code of the unit, 00 if there is none</li>
+    <li>presence<br>present, or absent after three polls without an answer</li>
+    <li>firmware<br>firmware of the WLAN module / of the unit</li>
+    <li>account<br>registered or unregistered, after the set command</li>
+    <li>lastError<br>last problem with a command, none if there is none</li>
+    <li>selfClean, timerActive<br>unconfirmed, the meaning of these bits is not
+      certain</li>
+  </ul>
+</ul>
 
 =end html
 =begin html_DE
 
-<a id="WFRAC"></a><h3>WFRAC</h3>
-<ul>Lokale Steuerung von Mitsubishi-Heavy-Klimager&auml;ten mit WF-RAC-Modul.<br>
-<code>define &lt;name&gt; WFRAC &lt;IP&gt; [&lt;Intervall&gt;]</code><br><br>
-<a id="WFRAC-set"></a><b>Set</b>
+<a id="WFRAC"></a>
+<h3>WFRAC</h3>
 <ul>
-<li>on, off, mode, desired-temp, fan, statusRequest</li>
-<li>swingUD on|1..4: Lamelle oben/unten, schwenkend oder fest von oben (1) bis unten (4)</li>
-<li>swingLR on|1..7: Lamellen links/rechts, schwenkend oder fest: 1 links/links, 2 links/Mitte,
-3 Mitte/Mitte, 4 Mitte/rechts, 5 rechts/rechts, 6 links/rechts, 7 rechts/links</li>
-<li>auto3D on|off: 3D-Auto. swingUD und swingLR beenden 3D-Auto.</li>
-<li>on-for-timer, off-for-timer, on-till, off-till: Timer laufen in FHEM, nicht im Ger&auml;t</li>
-<li>register: meldet eine operatorId am Ger&auml;t an, bei &auml;lterer Firmware (z.B. 010/131) einmal n&ouml;tig.
-Das Ger&auml;t hat nur vier Pl&auml;tze. unregister gibt den Platz wieder frei.</li>
-</ul><br>
-<a id="WFRAC-attr"></a><b>Attribute</b>
-<ul>
-<li>readonly 1: alle Schaltbefehle gesperrt</li>
-<li>disable 1: keine Abfragen, keine Befehle</li>
-<li>protocol auto|https|http: Vorgabe auto</li>
-<li>account auto|V1|V2: Kontoverfahren, Vorgabe auto (nach Firmware)</li>
-<li>operatorId, deviceId: vorhandene, am Ger&auml;t angemeldete Kennungen nutzen, h&ouml;chstens 36 Zeichen</li>
-</ul></ul>
+  Steuert Klimager&auml;te von Mitsubishi Heavy Industries mit dem WLAN-Modul
+  WF-RAC (App Smart M-Air). Das Modul spricht direkt im Heimnetz mit dem
+  Ger&auml;t (Port 51443), ohne Cloud.<br>
+  Firmware mit https braucht das Perl-Modul IO::Socket::SSL. Das Zertifikat des
+  Ger&auml;ts wird nicht gepr&uuml;ft.<br><br>
+
+  <a id="WFRAC-define"></a>
+  <b>Define</b>
+  <ul>
+    <code>define &lt;Name&gt; WFRAC &lt;IP&gt; [&lt;Intervall&gt;]</code><br><br>
+    &lt;Intervall&gt; ist der Abfrageabstand in Sekunden, mindestens 30, Vorgabe 120.<br>
+    Beispiel: <code>define klima WFRAC 192.168.1.50 60</code><br><br>
+    Protokoll und Kontoverfahren erkennt das Modul am Ger&auml;t. Lesen geht
+    sofort. &Auml;ltere Firmware (z.B. 010/131) nimmt Befehle nur von einer
+    angemeldeten Operator-ID an: einmal <code>set &lt;Name&gt; register</code>
+    ausf&uuml;hren oder eine bereits angemeldete ID im Attribut operatorId
+    eintragen.<br>
+    Vor dem L&ouml;schen eines solchen Ger&auml;ts in FHEM
+    <code>set &lt;Name&gt; unregister</code> ausf&uuml;hren, denn das
+    Klimager&auml;t gibt seine vier Pl&auml;tze nie selbst frei.
+  </ul><br>
+
+  <a id="WFRAC-set"></a>
+  <b>Set</b>
+  <ul>
+    <a id="WFRAC-set-on"></a>
+    <li>on<br>schaltet das Ger&auml;t ein</li>
+    <a id="WFRAC-set-off"></a>
+    <li>off<br>schaltet das Ger&auml;t aus</li>
+    <a id="WFRAC-set-mode"></a>
+    <li>mode auto|cool|heat|dry|fan<br>Betriebsart. Schaltet das Ger&auml;t nicht ein.</li>
+    <a id="WFRAC-set-desired-temp"></a>
+    <li>desired-temp &lt;Wert&gt;<br>Solltemperatur, 18 bis 30 in Schritten von 0.5</li>
+    <a id="WFRAC-set-fan"></a>
+    <li>fan auto|1|2|3|4<br>L&uuml;fterstufe</li>
+    <a id="WFRAC-set-swingUD"></a>
+    <li>swingUD on|1|2|3|4<br>Lamelle oben/unten: schwenkend oder fest von oben (1)
+      bis unten (4). Beendet 3D-Auto.</li>
+    <a id="WFRAC-set-swingLR"></a>
+    <li>swingLR on|1|2|3|4|5|6|7<br>Lamellen links/rechts: schwenkend oder fest:
+      1 links/links, 2 links/Mitte, 3 Mitte/Mitte, 4 Mitte/rechts,
+      5 rechts/rechts, 6 links/rechts, 7 rechts/links. Beendet 3D-Auto.</li>
+    <a id="WFRAC-set-auto3D"></a>
+    <li>auto3D on|off<br>3D-Auto</li>
+    <a id="WFRAC-set-on-for-timer"></a>
+    <li>on-for-timer &lt;Sekunden&gt;<br>schaltet f&uuml;r die angegebene Zeit ein.
+      Alle Timer laufen in FHEM, nicht im Ger&auml;t.</li>
+    <a id="WFRAC-set-off-for-timer"></a>
+    <li>off-for-timer &lt;Sekunden&gt;<br>schaltet f&uuml;r die angegebene Zeit aus</li>
+    <a id="WFRAC-set-on-till"></a>
+    <li>on-till &lt;HH:MM&gt;<br>schaltet bis zur angegebenen Uhrzeit ein</li>
+    <a id="WFRAC-set-off-till"></a>
+    <li>off-till &lt;HH:MM&gt;<br>schaltet bis zur angegebenen Uhrzeit aus</li>
+    <a id="WFRAC-set-register"></a>
+    <li>register<br>meldet eine Operator-ID am Ger&auml;t an. Bei &auml;lterer
+      Firmware (z.B. 010/131) einmal n&ouml;tig. Das Ger&auml;t hat nur vier
+      Pl&auml;tze.</li>
+    <a id="WFRAC-set-unregister"></a>
+    <li>unregister<br>gibt den Platz wieder frei. Geht nur mit einer ID, die mit
+      register angelegt wurde.</li>
+    <a id="WFRAC-set-statusRequest"></a>
+    <li>statusRequest<br>fragt das Ger&auml;t sofort ab</li>
+  </ul><br>
+
+  <a id="WFRAC-attr"></a>
+  <b>Attribute</b>
+  <ul>
+    <a id="WFRAC-attr-readonly"></a>
+    <li>readonly 0|1<br>1: das Ger&auml;t wird abgefragt, Schaltbefehle sind gesperrt</li>
+    <a id="WFRAC-attr-disable"></a>
+    <li>disable 0|1<br>1: keine Abfragen, keine Befehle</li>
+    <a id="WFRAC-attr-protocol"></a>
+    <li>protocol auto|https|http<br>Vorgabe auto: das Modul probiert beide</li>
+    <a id="WFRAC-attr-account"></a>
+    <li>account auto|V1|V2<br>Kontoverfahren, Vorgabe auto (nach Firmware).
+      V1: angemeldete Operator-ID, V2: MAC-Adresse des Ger&auml;ts.</li>
+    <a id="WFRAC-attr-operatorId"></a>
+    <li>operatorId &lt;ID&gt;<br>eine bereits am Ger&auml;t angemeldete Operator-ID
+      nutzen, h&ouml;chstens 36 Zeichen</li>
+    <a id="WFRAC-attr-deviceId"></a>
+    <li>deviceId &lt;ID&gt;<br>Device-ID zur Operator-ID, h&ouml;chstens 36 Zeichen,
+      Vorgabe fhem</li>
+  </ul><br>
+
+  <a id="WFRAC-readings"></a>
+  <b>Readings</b>
+  <ul>
+    <li>state<br>off, die Betriebsart, absent oder disabled</li>
+    <li>power, mode, desired-temp, fan, swingUD, swingLR, auto3D<br>aktuelle
+      Einstellungen. Manche Ger&auml;te melden swingLR und auto3D nicht. Dann
+      steht dort der zuletzt von FHEM gesendete Wert oder unknown.</li>
+    <li>temperature, outdoorTemp<br>Innen- und Au&szlig;entemperatur in &deg;C</li>
+    <li>energyRun<br>vom Ger&auml;t gemeldeter Energiewert</li>
+    <li>hvacAction<br>was das Ger&auml;t gerade tut: off, idle, heating, cooling</li>
+    <li>compressor, defrost<br>on oder off</li>
+    <li>error<br>Fehlercode des Ger&auml;ts, 00 ohne Fehler</li>
+    <li>presence<br>present, oder absent nach drei Abfragen ohne Antwort</li>
+    <li>firmware<br>Firmware des WLAN-Moduls / des Ger&auml;ts</li>
+    <li>account<br>registered oder unregistered, nach dem Set-Befehl</li>
+    <li>lastError<br>letztes Problem mit einem Befehl, sonst none</li>
+    <li>selfClean, timerActive<br>unbest&auml;tigt, die Bedeutung dieser Bits ist
+      nicht gesichert</li>
+  </ul>
+</ul>
 
 =end html_DE
 =cut

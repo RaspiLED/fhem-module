@@ -1,5 +1,7 @@
 # WFRAC: Mitsubishi-Heavy-Klimageräte lokal in FHEM
 
+[English manual](README.en.md)
+
 FHEM-Modul `72_WFRAC.pm` für Klimageräte von Mitsubishi Heavy Industries mit dem WLAN-Modul WF-RAC (App „Smart M-Air“). Es spricht direkt im Heimnetz mit dem Gerät (Port 51443, https oder bei älterer Firmware http), ohne Cloud.
 
 **Teststand:** In Betrieb an zwei Klimageräten mit WF-RAC-Firmware 033/222. Dort sind auch Lamellen links/rechts, 3D-Auto und Timer getestet (31.12.2026). Mit der älteren Firmware 010/131 funktioniert das Modul laut Rückmeldung im FHEM-Forum ebenfalls. 010/142 ist bisher nur mit simulierten Geräten getestet.
@@ -7,7 +9,8 @@ FHEM-Modul `72_WFRAC.pm` für Klimageräte von Mitsubishi Heavy Industries mit d
 ## Einrichten
 
 1. `72_WFRAC.pm` in den Ordner `FHEM` der eigenen Installation kopieren.
-2. In FHEM anlegen. Das Intervall in Sekunden ist optional (mindestens 30, sonst 120):
+2. Für Firmware mit https wird das Perl-Modul IO::Socket::SSL gebraucht (Debian-Paket `libio-socket-ssl-perl`).
+3. In FHEM anlegen. Das Intervall in Sekunden ist optional (mindestens 30, sonst 120):
 
 ```
 define klima WFRAC <IP-Adresse> [<Intervall>]
