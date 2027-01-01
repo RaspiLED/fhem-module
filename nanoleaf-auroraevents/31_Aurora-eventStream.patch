@@ -1,0 +1,329 @@
+Index: FHEM/31_Aurora.pm
+===================================================================
+--- FHEM/31_Aurora.pm	(revision 21127)
++++ FHEM/31_Aurora.pm	(working copy)
+@@ -10,6 +10,7 @@
+ use POSIX;
+ use JSON;
+ use SetExtensions;
++use HttpUtils;
+ 
+ use vars qw(%FW_webArgs); # all arguments specified in the GET
+ 
+@@ -54,6 +55,7 @@
+                       "transitiontime ".
+                       "token ".
+                       "disable:1,0 disabledForIntervals ".
++                      "eventStream:1,0 ".
+                       $readingFnAttributes;
+ 
+   #$hash->{FW_summaryFn} = "Aurora_summaryFn";
+@@ -148,6 +150,8 @@
+ 
+   $hash->{NOTIFYDEV} = "global";
+ 
++  Aurora_closeEventStream($hash);
++
+   RemoveInternalTimer($hash);
+   if( $init_done ) {
+     Aurora_OpenDev($hash) if( !IsDisabled($name) );
+@@ -183,6 +187,7 @@
+   my ($hash,$arg) = @_;
+ 
+   RemoveInternalTimer($hash);
++  Aurora_closeEventStream($hash);
+ 
+   my $code = $hash->{IP};
+   delete($modules{Aurora}{defptr}{$code});
+@@ -272,6 +277,222 @@
+ }
+ 
+ sub
++Aurora_closeEventStream($)
++{
++  my ($hash) = @_;
++  my $name = $hash->{NAME};
++
++  delete $hash->{EventStream};
++
++  my $connection = delete $hash->{helper}{HTTP_CONNECTION};
++  return if( !$connection );
++
++  HttpUtils_Close( $connection );
++  Log3 $name, 4, "$name: EventStream: closed";
++}
++
++sub
++Aurora_openEventStream($)
++{
++  my ($hash) = @_;
++  my $name = $hash->{NAME};
++
++  Aurora_closeEventStream($hash);
++
++  return if( !AttrVal($name, 'eventStream', 0) );
++  return if( !AttrVal($name, 'token', undef) );
++  return if( IsDisabled($name) );
++
++  $hash->{EventStream} = 'connecting';
++  Log3 $name, 4, "$name: EventStream: $hash->{EventStream}";
++
++  # the answer is an endless stream without content-length -> HttpUtils is only used to connect
++  $hash->{helper}{HTTP_CONNECTION} = {
++         url => "http://$hash->{IP}:16021/",
++     timeout => 4,
++     noConn2 => 1,
++        hash => $hash,
++    callback => \&Aurora_eventStreamConnected,
++  };
++
++  HttpUtils_NonblockingGet( $hash->{helper}{HTTP_CONNECTION} );
++}
++
++sub
++Aurora_eventStreamFailed($$)
++{
++  my ($hash, $reason) = @_;
++  my $name = $hash->{NAME};
++
++  # log only the first of several consecutive failures with a low log level
++  Log3 $name, $hash->{helper}{eventStreamFailed}?4:3, "$name: EventStream: terminated: $reason";
++  $hash->{helper}{eventStreamFailed} = 1;
++
++  Aurora_closeEventStream($hash);
++  $hash->{EventStream} = 'terminated; retrying later';
++
++  # Aurora_GetUpdate reopens the stream. get the full state to catch up with missed events
++  $hash->{helper}{last_config_timestamp} = 0;
++  RemoveInternalTimer($hash);
++  InternalTimer(gettimeofday()+10, "Aurora_GetUpdate", $hash, 0);
++}
++
++sub
++Aurora_eventStreamConnected($$$)
++{
++  my ($param, $err, $data) = @_;
++  my $hash = $param->{hash};
++  my $name = $hash->{NAME};
++
++  # late callback of a connection that is already closed or replaced
++  my $connection = $hash->{helper}{HTTP_CONNECTION};
++  if( !$connection || $connection != $param ) {
++    HttpUtils_Close( $param );
++    return undef;
++  }
++
++  if( $err ) {
++    Aurora_eventStreamFailed($hash, $err);
++    return undef;
++  }
++
++  # id 1: state, id 3: effects
++  my $request = "GET /api/v1/$attr{$name}{token}/events?id=1,3 HTTP/1.1\r\n".
++                "Host: $hash->{IP}:16021\r\n".
++                "Accept: text/event-stream\r\n\r\n";
++  if( !syswrite( $param->{conn}, $request ) ) {
++    Aurora_eventStreamFailed($hash, "write error: $!");
++    return undef;
++  }
++
++  $param->{buf} = '';
++  $param->{events} = '';
++  $param->{NAME} = $name;
++  $param->{FD} = $param->{conn}->fileno();
++  $param->{directReadFn} = sub() { Aurora_readEventStream($param) };
++  $selectlist{$param} = $param;
++
++  return undef;
++}
++
++sub
++Aurora_readEventStream($)
++{
++  my ($param) = @_;
++  my $hash = $param->{hash};
++  my $name = $hash->{NAME};
++
++  my $buf;
++  my $len = sysread( $param->{conn}, $buf, 65536 );
++  return if( !defined($len) && ($!{EAGAIN} || $!{EWOULDBLOCK} || $!{EINTR}) );
++  if( !$len ) {
++    Aurora_eventStreamFailed($hash, defined($len)?"closed by device":"read error: $!");
++    return;
++  }
++  $param->{buf} .= $buf;
++
++  if( !defined($param->{chunked}) ) {
++    return if( $param->{buf} !~ s/^(.*?)\r?\n\r?\n//s );
++    my $header = $1;
++
++    if( $header !~ m/^HTTP\/\S+\s+200/ ) {
++      Aurora_eventStreamFailed($hash, "refused: ". (split( "\r?\n", $header ))[0]);
++      return;
++    }
++
++    $param->{chunked} = $header =~ m/^Transfer-Encoding:\s*chunked/mi ? 1 : 0;
++
++    delete $hash->{helper}{eventStreamFailed};
++    $hash->{EventStream} = 'connected';
++    Log3 $name, 4, "$name: EventStream: $hash->{EventStream}";
++  }
++
++  my $ended;
++  if( $param->{chunked} ) {
++    while( $param->{buf} =~ m/^([0-9a-f]+)[^\n]*\n/i ) {
++      my ($start, $size) = ($+[0], hex($1));
++      $ended = 1 if( $size == 0 );
++      last if( $ended || length($param->{buf}) < $start + $size + 2 );
++
++      $param->{events} .= substr( $param->{buf}, $start, $size );
++      substr( $param->{buf}, 0, $start + $size + 2 ) = '';
++    }
++
++  } else {
++    $param->{events} .= $param->{buf};
++    $param->{buf} = '';
++  }
++
++  # an event ends with an empty line and can be split over multiple reads
++  $param->{events} =~ s/\r\n/\n/g;
++
++  while( $param->{events} =~ s/^(.*?)\n\n//s ) {
++    my ($id, $value);
++    foreach my $line ( split( "\n", $1 ) ) {
++      $id = $1 if( $line =~ m/^id:\s*(\d+)/ );
++      $value .= $1 if( $line =~ m/^data:\s*(.*)$/ );
++    }
++    next if( !defined($id) || !defined($value) );
++
++    Log3 $name, 5, "$name: EventStream: got id: $id, data: $value";
++
++    my $json = eval { decode_json($value) };
++    if( ref($json) ne 'HASH' || ref($json->{events}) ne 'ARRAY' ) {
++      Log3 $name, 2, "$name: EventStream: invalid data: $value";
++      next;
++    }
++
++    Aurora_parseEvents($hash, $id, $json->{events});
++
++    # closed by a notify that was triggered by the event
++    return if( !$param->{conn} );
++  }
++
++  Aurora_eventStreamFailed($hash, "closed by device") if( $ended );
++}
++
++# convert events to the format of the status message
++sub
++Aurora_parseEvents($$$)
++{
++  my ($hash, $id, $events) = @_;
++  my $helper = $hash->{helper};
++
++  # the initial state is not known yet. the pending status request will deliver it
++  return if( "$helper->{on}" eq '-1' );
++
++  my %result;
++  foreach my $event ( @{$events} ) {
++    next if( ref($event) ne 'HASH' );
++    my ($attr, $value) = ($event->{attr}, $event->{value});
++    next if( !defined($attr) || !defined($value) );
++
++    if( $id == 1 ) {
++      if(    $attr == 1 ) { $result{state}{on}         = { value => ($value && $value ne 'false')?1:0 } }
++      elsif( $attr == 2 ) { $result{state}{brightness} = { value => $value } }
++      elsif( $attr == 3 ) { $result{state}{hue}        = { value => $value } }
++      elsif( $attr == 4 ) { $result{state}{sat}        = { value => $value } }
++      elsif( $attr == 5 ) { $result{state}{ct}         = { value => $value } }
++      elsif( $attr == 6 ) { $result{state}{colorMode}  = $value }
++
++    } elsif( $id == 3 ) {
++      $result{effects}{select} = $value if( $attr == 1 );
++    }
++  }
++  return if( !%result );
++
++  if( my $state = $result{state} ) {
++    # pct is 0 while off -> use the last known brightness if only on is reported
++    $state->{brightness} = { value => $helper->{brightness} } if( $state->{on} && !$state->{brightness} && defined($helper->{brightness}) );
++
++    # needed to update rgb
++    $state->{colorMode} = $helper->{colormode} if( !defined($state->{colorMode}) && $helper->{colormode} );
++  }
++
++  Aurora_Parse($hash, \%result);
++}
++
++sub
+ Aurora_dispatch($$$;$)
+ {
+   my ($param, $err, $data) = @_;
+@@ -302,6 +523,8 @@
+   if( $param->{type} eq 'state' ) {
+     if( $param->{method} eq 'GET' ) {
+       Aurora_Parse($hash, $json) if( $json );
++      # a lost connection is not noticed by the event stream itself
++      Aurora_eventStreamFailed($hash, $err) if( $err && $hash->{helper}{HTTP_CONNECTION} );
+     } else {
+       RemoveInternalTimer($hash);
+       InternalTimer(gettimeofday()+1, "Aurora_GetUpdate", $hash, 0);
+@@ -753,10 +976,17 @@
+ 
+   if(!$hash->{LOCAL}) {
+     RemoveInternalTimer($hash);
+-    InternalTimer(gettimeofday()+$hash->{INTERVAL}, "Aurora_GetUpdate", $hash, 0) if( $hash->{INTERVAL} );
++    my $interval = $hash->{INTERVAL};
++       $interval = 300 if( !$interval && AttrVal($name, 'eventStream', 0) ); # to notice a lost connection
++    InternalTimer(gettimeofday()+$interval, "Aurora_GetUpdate", $hash, 0) if( $interval );
++  }
++
++  if( IsDisabled($name) ) {
++    Aurora_closeEventStream($hash);
++    return undef;
+   }
+ 
+-  return undef if(IsDisabled($name));
++  Aurora_openEventStream($hash) if( !$hash->{helper}{HTTP_CONNECTION} );
+ 
+   my ($now) = gettimeofday();
+   if( $hash->{LOCAL} || $now - $hash->{helper}{last_config_timestamp} > 300 ) {
+@@ -851,6 +1081,7 @@
+      $on = $hash->{helper}{on} if( !defined($on) );
+   my $colormode = $state->{'colorMode'};
+   my $pct       = $state->{'brightness'}{value};
++     $hash->{helper}{brightness} = $pct if( defined($pct) );
+      $pct = $hash->{helper}{pct} if( !defined($pct) );
+   my $ct        = $state->{'ct'}{value};
+   my $hue       = $state->{'hue'}{value};
+@@ -925,6 +1156,17 @@
+ {
+   my ($cmd, $name, $attrName, $attrVal) = @_;
+ 
++  if( $attrName eq 'eventStream' || ($attrName eq 'disable' && AttrVal($name, 'eventStream', 0)) ) {
++    my $hash = $defs{$name};
++    Aurora_closeEventStream($hash);
++
++    # the new value is not active yet -> Aurora_GetUpdate will reopen the stream if necessary
++    if( $init_done && AttrVal($name, 'token', undef) ) {
++      RemoveInternalTimer($hash, "Aurora_GetUpdate");
++      InternalTimer(gettimeofday()+1, "Aurora_GetUpdate", $hash, 0);
++    }
++  }
++
+   return;
+ }
+ 
+@@ -1045,6 +1287,13 @@
+     <li>delayedUpdate<br>
+       1 -> the update of the device status after a set command will be delayed for 1 second. usefull if multiple devices will be switched.
+ </li>
++    <li>eventStream<br>
++      1 -> keep a permanent connection to the event stream of the device. changes of on/off, brightness, color and effect
++      are reported immediately, also if they are made with the buttons on the device or with the nanoleaf app.
++      the internal EventStream shows the state of the connection. if the connection is lost it will be reopened
++      automatically. polling is still needed to notice a lost connection, but &lt;interval&gt; can be set to a larger
++      value. without &lt;interval&gt; the device is polled every 300 seconds.<br>
++      default is 0.</li>
+     <li>devStateIcon<br>
+       will be initialized to <code>{(Aurora_devStateIcon($name),"toggle")}</code> to show device color as default in room overview.</li>
+     <li>webCmd<br>
