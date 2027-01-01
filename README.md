@@ -33,3 +33,7 @@ RaspiLED, hier auf GitHub oder unter demselben Namen im [FHEM-Forum](https://for
 Für die übernommenen Teile im Klima-Modul gilt zusätzlich die [MIT-Lizenz](klima-wfrac/LICENSE-pywfrac-MIT.txt) der Ursprungsprojekte.
 
 „Hue“, „Nanoleaf“ und „Mitsubishi“ sind Marken der jeweiligen Inhaber. Es besteht keine Verbindung zu den Herstellern.
+
+## Tests
+
+In `<Modul>/t` liegen Tests im FHEM-Testformat. Sie laufen gegen nachgebaute Geräte auf `127.0.0.1` und brauchen keine Hardware. Im FHEM-Verzeichnis, mit dem Modul in `FHEM/` und den Dateien aus `t/` in `t/`, startet man einen Test so (in `t/fhem.cfg` genügt die Zeile `attr global modpath .`): `perl fhem.pl -t t/01_datenblock.t`. Dafür ein Test-FHEM nehmen, nicht das laufende.
